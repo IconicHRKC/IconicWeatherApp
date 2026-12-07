@@ -83,6 +83,22 @@
   .leaflet-popup-content b{ font-family:'Space Grotesk', sans-serif; font-size:13.5px; }
   .leaflet-container a.leaflet-popup-close-button{ color:var(--text-dim); }
 
+  .search{ margin-top:26px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
+  .search-row{ display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; }
+  .field{ display:flex; flex-direction:column; gap:5px; }
+  .field.grow{ flex:1 1 280px; }
+  .field label{ font-size:10.5px; text-transform:uppercase; letter-spacing:0.6px; color:var(--text-faint); font-weight:600; }
+  .field input, .field select{ background:var(--panel-2); border:1px solid var(--line); color:var(--text); border-radius:8px;
+    padding:10px 12px; font-family:'Inter', sans-serif; font-size:13.5px; min-height:40px; color-scheme:dark; }
+  .field input:focus, .field select:focus{ outline:none; border-color:var(--amber); }
+  .btn{ font-family:'Inter', sans-serif; font-size:13px; font-weight:600; border-radius:8px; padding:0 18px; min-height:40px; cursor:pointer; border:1px solid var(--line); }
+  .btn.primary{ background:var(--amber); color:#1a0f08; border-color:var(--amber); }
+  .btn.ghost{ background:transparent; color:var(--text-dim); }
+  .btn:disabled{ opacity:0.6; cursor:wait; }
+  .search-msg{ margin-top:12px; font-size:12.5px; color:var(--text-dim); }
+  .search-msg.err{ color:var(--red); }
+  .search-msg b{ color:var(--text); font-weight:600; }
+  .dist{ color:var(--green); }
   footer{ margin-top:40px; padding-top:20px; border-top:1px solid var(--line);
     display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; font-size:11.5px; color:var(--text-faint); }
   @media (max-width: 760px){ .stats{ grid-template-columns:repeat(2,1fr); } .report-body{ grid-template-columns:1fr; } .report-source{ text-align:left; } }
@@ -108,6 +124,36 @@
       <div class="tag">LAST CHECKED <b id="last-checked">{{ last_checked or "—" }}</b></div>
     </div>
   </header>
+
+  <form class="search" id="search-form" autocomplete="off">
+    <div class="search-row">
+      <div class="field grow">
+        <label for="q">Address or ZIP code</label>
+        <input id="q" type="text" placeholder="e.g. 8500 Santa Fe Dr, Overland Park, KS  or  66204" />
+      </div>
+      <div class="field">
+        <label for="radius">Within</label>
+        <select id="radius">
+          <option value="0.5">0.5 mi</option>
+          <option value="1">1 mi</option>
+          <option value="2" selected>2 mi</option>
+          <option value="5">5 mi</option>
+          <option value="10">10 mi</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="d-from">From</label>
+        <input id="d-from" type="date" />
+      </div>
+      <div class="field">
+        <label for="d-to">To</label>
+        <input id="d-to" type="date" />
+      </div>
+      <button class="btn primary" type="submit" id="search-btn">Search</button>
+      <button class="btn ghost" type="button" id="clear-btn">Clear</button>
+    </div>
+    <div class="search-msg" id="search-msg">Search an address or ZIP to see only the storms near it. Dates are optional and limited to the last 15 days.</div>
+  </form>
 
   <div class="stats" id="stats"></div>
 
@@ -184,6 +230,13 @@ function initReportMap(report, index){
   }).addTo(map);
   marker.bindPopup(`<b>${report.type}</b><br>${report.impact}<br>${report.city}, ${report.state}<br><span style="color:#8891A6">Shaded area is approximate, not an exact storm path</span>`);
 
+  if (filter.point){
+    L.circleMarker([filter.point.lat, filter.point.lon], {
+      radius: 7, color: '#FFFFFF', weight: 2, fillColor: '#4ADE9E', fillOpacity: 0.95
+    }).addTo(map).bindPopup('<b>Searched address</b><br>' + esc(filter.label));
+    map.fitBounds([[report.lat, report.lon], [filter.point.lat, filter.point.lon]], { padding: [34, 34], maxZoom: 16 });
+  }
+
   reportMaps[elId] = { map, layer, kind: 'streets' };
 
   const streetsBtn = document.getElementById(`${elId}-streets`);
@@ -204,8 +257,100 @@ function switchLayer(elId, kind){
   document.getElementById(`${elId}-satellite`).classList.toggle('active', kind === 'satellite');
 }
 
+// ---- Search / filter ------------------------------------------------
+let lastData = { reports: [], last_checked: null };
+let filter = { point: null, label: '', zip: null, radius: 2, from: '', to: '' };
+
+function milesBetween(lat1, lon1, lat2, lon2){
+  const R = 3958.8, rad = x => x * Math.PI / 180;
+  const dphi = rad(lat2 - lat1), dl = rad(lon2 - lon1);
+  const a = Math.sin(dphi/2)**2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dl/2)**2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function filterActive(){ return !!(filter.point || filter.from || filter.to); }
+
+function applyFilter(all){
+  if (!filterActive()) return all;
+  const out = [];
+  for (const r of all){
+    if (filter.from && r.date < filter.from) continue;
+    if (filter.to && r.date > filter.to) continue;
+    if (filter.point){
+      const hasCoords = typeof r.lat === 'number' && typeof r.lon === 'number';
+      const d = hasCoords ? milesBetween(filter.point.lat, filter.point.lon, r.lat, r.lon) : null;
+      const zipMatch = filter.zip && (r.zip_codes || []).some(z => String(z).slice(0,5) === filter.zip);
+      if (!(zipMatch || (d !== null && d <= filter.radius))) continue;
+      out.push(Object.assign({}, r, { _dist: d }));
+    } else {
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+function esc(t){ return String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function setMsg(html, isErr){
+  const el = document.getElementById('search-msg');
+  el.innerHTML = html;
+  el.className = 'search-msg' + (isErr ? ' err' : '');
+}
+
+function describeFilter(shown, total){
+  const parts = [];
+  if (filter.point) parts.push(`within <b>${filter.radius} mi</b> of <b>${esc(filter.label)}</b>`);
+  if (filter.from || filter.to) parts.push(`dates <b>${filter.from || 'start'}</b> to <b>${filter.to || 'today'}</b>`);
+  setMsg(`Showing <b>${shown}</b> of ${total} reports ${parts.join(', ')}.`, false);
+}
+
+async function runSearch(ev){
+  if (ev) ev.preventDefault();
+  const q = document.getElementById('q').value.trim();
+  const from = document.getElementById('d-from').value;
+  const to = document.getElementById('d-to').value;
+  const radius = parseFloat(document.getElementById('radius').value);
+  if (from && to && from > to){ setMsg('The "From" date must be before the "To" date.', true); return; }
+
+  const btn = document.getElementById('search-btn');
+  let point = null, label = '', zip = null;
+  if (q){
+    if (q.length < 3){ setMsg('Type at least 3 characters.', true); return; }
+    btn.disabled = true; btn.textContent = 'Searching...';
+    try{
+      const res = await fetch('/api/geocode?q=' + encodeURIComponent(q));
+      const g = await res.json();
+      if (!g.found){ setMsg(esc(g.error || 'Address not found.'), true); return; }
+      point = { lat: g.lat, lon: g.lon };
+      label = g.label.split(',').slice(0, 3).join(',');
+      zip = /^\d{5}$/.test(q) ? q : null;
+    }catch(e){
+      setMsg('Could not look up that address. Try again in a moment.', true); return;
+    }finally{
+      btn.disabled = false; btn.textContent = 'Search';
+    }
+  }
+  filter = { point, label, zip, radius, from, to };
+  render(lastData);
+}
+
+function clearSearch(){
+  document.getElementById('q').value = '';
+  document.getElementById('d-from').value = '';
+  document.getElementById('d-to').value = '';
+  filter = { point: null, label: '', zip: null, radius: 2, from: '', to: '' };
+  setMsg('Search an address or ZIP to see only the storms near it. Dates are optional and limited to the last 15 days.', false);
+  render(lastData);
+}
+
+document.getElementById('search-form').addEventListener('submit', runSearch);
+document.getElementById('clear-btn').addEventListener('click', clearSearch);
+
 function render(data){
-  const reports = data.reports || [];
+  lastData = data;
+  const allReports = data.reports || [];
+  const reports = applyFilter(allReports);
+  if (filterActive()) describeFilter(reports.length, allReports.length);
   const stats = document.getElementById('stats');
   const hail = reports.filter(r => r.type === 'Hail').length;
   const wind = reports.filter(r => r.type === 'Wind').length;
@@ -225,8 +370,8 @@ function render(data){
     list.innerHTML = `
       <div class="empty">
         <div class="ring"></div>
-        <h3>No severe weather reports in your radius right now</h3>
-        <p>Checked against NOAA Storm Prediction Center local storm reports for Kansas City metro. New hail, wind, or tornado reports will appear here automatically as they come in, each with its own map.</p>
+        <h3>${filterActive() ? 'No storm reports match your search' : 'No severe weather reports in your radius right now'}</h3>
+        <p>${filterActive() ? 'Try a larger distance or a wider date range. Only the last 15 days within 30 miles of Kansas City are tracked, so addresses outside that area will not match.' : 'Checked against NOAA Storm Prediction Center local storm reports for Kansas City metro. New hail, wind, or tornado reports will appear here automatically as they come in, each with its own map.'}</p>
       </div>`;
   } else {
     list.innerHTML = reports.map((r, i) => {
@@ -247,6 +392,7 @@ function render(data){
               <span>ZIP: <span class="val">${(r.zip_codes && r.zip_codes.length) ? r.zip_codes.join(', ') : 'n/a'}</span></span>
               <span>Date: <span class="val">${r.date}</span></span>
               <span>Time: <span class="val">${r.time}</span></span>
+              ${typeof r._dist === 'number' ? `<span>From search: <span class="val dist">${r._dist.toFixed(1)} mi</span></span>` : ''}
             </div>
           </div>
           <div class="report-source"><b>Source</b>${r.source}</div>

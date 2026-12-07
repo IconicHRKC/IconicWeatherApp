@@ -42,6 +42,7 @@ USER_AGENT = "IconicStormWatch/1.0 (hello@iconichrkc.com)"
 
 SPC_BASE = "https://www.spc.noaa.gov/climo/reports"
 NOMINATIM = "https://nominatim.openstreetmap.org/reverse"
+NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search"
 
 # Cache of historical (already-finalized) day CSVs, keyed by "YYMMDD".
 # Today's data is never cached here since it changes throughout the day.

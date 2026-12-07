@@ -26,10 +26,11 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template
+import requests
+from flask import Flask, jsonify, render_template, request
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from storm_data import fetch_and_filter_reports
+from storm_data import fetch_and_filter_reports, USER_AGENT, NOMINATIM_SEARCH
 from notifier import send_storm_alert
 
 app = Flask(__name__, template_folder=".")
@@ -106,6 +107,51 @@ def api_poll_now():
     the URL in a browser tab, no terminal needed."""
     poll_once()
     return jsonify({"status": "ok"})
+
+
+_geo_cache = {}
+
+
+@app.route("/api/geocode")
+def api_geocode():
+    """Turns an address or ZIP code typed in the dashboard search box into
+    lat/lon (OpenStreetMap Nominatim, US only). Results are cached in
+    memory so repeated searches don't hit Nominatim again."""
+    q = (request.args.get("q") or "").strip()
+    if len(q) < 3 or len(q) > 200:
+        return jsonify({"found": False, "error": "Type at least 3 characters."}), 400
+    key = q.lower()
+    if key in _geo_cache:
+        return jsonify(_geo_cache[key])
+
+    params = {"format": "json", "limit": 1, "countrycodes": "us", "addressdetails": 1}
+    if q.isdigit() and len(q) == 5:
+        params["postalcode"] = q
+    else:
+        params["q"] = q
+    try:
+        resp = requests.get(NOMINATIM_SEARCH, params=params,
+                            headers={"User-Agent": USER_AGENT}, timeout=10)
+        resp.raise_for_status()
+        results = resp.json()
+    except Exception as exc:
+        print(f"[app] geocode failed: {exc}", flush=True)
+        return jsonify({"found": False, "error": "Address lookup is unavailable right now."}), 502
+
+    if not results:
+        out = {"found": False, "error": "Address not found. Try adding city and state."}
+    else:
+        r = results[0]
+        out = {
+            "found": True,
+            "lat": float(r["lat"]),
+            "lon": float(r["lon"]),
+            "label": r.get("display_name", q),
+            "zip": (r.get("address") or {}).get("postcode"),
+        }
+    if len(_geo_cache) < 500:
+        _geo_cache[key] = out
+    return jsonify(out)
 
 
 def start_scheduler():
